@@ -147,10 +147,12 @@ int main(int argc, char ** argv) {
     ctx   = llama_init->context();
     model = llama_init->model();
 
-    if (ctx == NULL) {
-        LOG_ERR("%s: error: unable to create context\n", __func__);
+    if (model == nullptr || ctx == nullptr) {
+        LOG_ERR("%s : failed to init\n", __func__);
         return 1;
     }
+    
+    smpl  = llama_init->sampler(0);
 
     if (model == NULL) {
         LOG_ERR("%s: error: unable to load model\n", __func__);
