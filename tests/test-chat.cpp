@@ -1440,7 +1440,7 @@ static void test_convert_responses_to_chatcmpl() {
             }
         })");
 
-        json result = common_chat_convert_responses_to_chatcmpl(input);
+        json result = server_chat_convert_responses_to_chatcmpl(input);
 
         // Verify messages were converted correctly
         assert_equals(true, result.contains("messages"));
@@ -1480,7 +1480,7 @@ static void test_convert_responses_to_chatcmpl() {
             "model": "test-model"
         })");
 
-        json result = common_chat_convert_responses_to_chatcmpl(input);
+        json result = server_chat_convert_responses_to_chatcmpl(input);
 
         assert_equals((size_t)1, result.at("messages").size());
         const auto & msg = result.at("messages")[0];
@@ -1496,7 +1496,7 @@ static void test_convert_responses_to_chatcmpl() {
             "model": "test-model"
         })");
 
-        json result = common_chat_convert_responses_to_chatcmpl(input);
+        json result = server_chat_convert_responses_to_chatcmpl(input);
 
         assert_equals((size_t)2, result.at("messages").size());
         const auto & sys_msg = result.at("messages")[0];
@@ -1512,7 +1512,7 @@ static void test_convert_responses_to_chatcmpl() {
             "max_output_tokens": 100
         })");
 
-        json result = common_chat_convert_responses_to_chatcmpl(input);
+        json result = server_chat_convert_responses_to_chatcmpl(input);
 
         assert_equals(true, result.contains("max_tokens"));
         assert_equals(false, result.contains("max_output_tokens"));
