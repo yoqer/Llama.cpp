@@ -110,6 +110,102 @@ FLOAT_TYPEV4 dequantize4(uint ib, uint iqs, uint a_offset, uint binding_idx) {
 
 #if defined(DATA_A_Q4_0)
 #define BLOCK_BYTE_SIZE 18
+#elif defined(DATA_A_Q4_1)
+#define BLOCK_BYTE_SIZE 20
+#endif
+
+#if defined(DATA_A_Q4_0) || defined(DATA_A_Q4_1)
+// Shared nibble-unpacking core for Q4_0 and Q4_1.
+// Caller passes d*(-8) as m for Q4_0, or the block's m field for Q4_1,
+// so both types reduce to the single formula: d * nibbles + m.
+FLOAT_TYPEV4 q4x_dequant_core(FLOAT_TYPE d, FLOAT_TYPE m, uint qs_lo, uint qs_hi, uint iqs) {
+    uint shift = (iqs & 0x10) >> 2;
+    uint vui_lo = uint(qs_lo) >> shift;
+    uint vui_hi = uint(qs_hi) >> shift;
+    FLOAT_TYPEV4 nibbles = FLOAT_TYPEV4(vui_lo & 0xF, (vui_lo >> 8) & 0xF, vui_hi & 0xF, (vui_hi >> 8) & 0xF);
+    return d * nibbles + m;
+}
+
+FLOAT_TYPEV4 dequantize4(uint ib, uint iqs, uint a_offset, uint binding_idx) {
+    if (binding_idx == BINDING_IDX_K) {
+        FLOAT_TYPE d = FLOAT_TYPE(k_packed.k_data_packed16[a_offset + ib].d);
+#ifdef DATA_A_Q4_1
+        FLOAT_TYPE m = FLOAT_TYPE(k_packed.k_data_packed16[a_offset + ib].m);
+#else
+        FLOAT_TYPE m = FLOAT_TYPE(-8.0f) * d;
+#endif
+        return q4x_dequant_core(d, m,
+            k_packed.k_data_packed16[a_offset + ib].qs[(iqs & 0xF) / 2 + 0],
+            k_packed.k_data_packed16[a_offset + ib].qs[(iqs & 0xF) / 2 + 1],
+            iqs);
+    } else {
+        FLOAT_TYPE d = FLOAT_TYPE(v_packed.v_data_packed16[a_offset + ib].d);
+#ifdef DATA_A_Q4_1
+        FLOAT_TYPE m = FLOAT_TYPE(v_packed.v_data_packed16[a_offset + ib].m);
+#else
+        FLOAT_TYPE m = FLOAT_TYPE(-8.0f) * d;
+#endif
+        return q4x_dequant_core(d, m,
+            v_packed.v_data_packed16[a_offset + ib].qs[(iqs & 0xF) / 2 + 0],
+            v_packed.v_data_packed16[a_offset + ib].qs[(iqs & 0xF) / 2 + 1],
+            iqs);
+    }
+}
+#endif
+
+#if defined(DATA_A_Q5_0)
+#define BLOCK_BYTE_SIZE 22
+#elif defined(DATA_A_Q5_1)
+#define BLOCK_BYTE_SIZE 24
+#endif
+
+#if defined(DATA_A_Q5_0) || defined(DATA_A_Q5_1)
+// Shared nibble+5th-bit unpacking core for Q5_0 and Q5_1.
+// Caller passes d*(-16) as m for Q5_0, or the block's m field for Q5_1,
+// so both types reduce to the single formula: d * (nibbles + hb) + m.
+FLOAT_TYPEV4 q5x_dequant_core(FLOAT_TYPE d, FLOAT_TYPE m, uint qs_lo, uint qs_hi, uint qh, uint iqs) {
+    uint shift = (iqs & 0x10) >> 2;
+    uint vui_lo = uint(qs_lo) >> shift;
+    uint vui_hi = uint(qs_hi) >> shift;
+    FLOAT_TYPEV4 hb = FLOAT_TYPEV4((qh >> iqs) & 1, (qh >> (iqs + 1)) & 1, (qh >> (iqs + 2)) & 1, (qh >> (iqs + 3)) & 1) * FLOAT_TYPE(16.0f);
+    FLOAT_TYPEV4 nibbles = FLOAT_TYPEV4(vui_lo & 0xF, (vui_lo >> 8) & 0xF, vui_hi & 0xF, (vui_hi >> 8) & 0xF);
+    return d * (nibbles + hb) + m;
+}
+
+FLOAT_TYPEV4 dequantize4(uint ib, uint iqs, uint a_offset, uint binding_idx) {
+    if (binding_idx == BINDING_IDX_K) {
+        FLOAT_TYPE d = FLOAT_TYPE(k_packed.k_data_packed16[a_offset + ib].d);
+#ifdef DATA_A_Q5_1
+        FLOAT_TYPE m = FLOAT_TYPE(k_packed.k_data_packed16[a_offset + ib].m);
+        uint qh = k_packed.k_data_packed16[a_offset + ib].qh;
+#else
+        FLOAT_TYPE m = FLOAT_TYPE(-16.0f) * d;
+        uint qh = uint(k_packed.k_data_packed16[a_offset + ib].qh[0]) | (uint(k_packed.k_data_packed16[a_offset + ib].qh[1]) << 16);
+#endif
+        return q5x_dequant_core(d, m,
+            k_packed.k_data_packed16[a_offset + ib].qs[(iqs & 0xF) / 2 + 0],
+            k_packed.k_data_packed16[a_offset + ib].qs[(iqs & 0xF) / 2 + 1],
+            qh, iqs);
+    } else {
+        FLOAT_TYPE d = FLOAT_TYPE(v_packed.v_data_packed16[a_offset + ib].d);
+#ifdef DATA_A_Q5_1
+        FLOAT_TYPE m = FLOAT_TYPE(v_packed.v_data_packed16[a_offset + ib].m);
+        uint qh = v_packed.v_data_packed16[a_offset + ib].qh;
+#else
+        FLOAT_TYPE m = FLOAT_TYPE(-16.0f) * d;
+        uint qh = uint(v_packed.v_data_packed16[a_offset + ib].qh[0]) | (uint(v_packed.v_data_packed16[a_offset + ib].qh[1]) << 16);
+#endif
+        return q5x_dequant_core(d, m,
+            v_packed.v_data_packed16[a_offset + ib].qs[(iqs & 0xF) / 2 + 0],
+            v_packed.v_data_packed16[a_offset + ib].qs[(iqs & 0xF) / 2 + 1],
+            qh, iqs);
+    }
+}
+#endif
+
+
+#if defined(DATA_A_IQ4_NL)
+#define BLOCK_BYTE_SIZE 18
 
 FLOAT_TYPEV4 dequantize4(uint ib, uint iqs, uint a_offset, uint binding_idx) {
     if (binding_idx == BINDING_IDX_K) {
@@ -119,7 +215,11 @@ FLOAT_TYPEV4 dequantize4(uint ib, uint iqs, uint a_offset, uint binding_idx) {
         vui_lo >>= shift;
         vui_hi >>= shift;
 
-        return FLOAT_TYPE(k_packed.k_data_packed16[a_offset + ib].d) * (FLOAT_TYPEV4(vui_lo & 0xF, (vui_lo >> 8) & 0xF, vui_hi & 0xF, (vui_hi >> 8) & 0xF) - FLOAT_TYPE(8.0f));
+        return FLOAT_TYPE(k_packed.k_data_packed16[a_offset + ib].d) * FLOAT_TYPEV4(
+            kvalues_iq4nl[vui_lo & 0xF],
+            kvalues_iq4nl[(vui_lo >> 8) & 0xF],
+            kvalues_iq4nl[vui_hi & 0xF],
+            kvalues_iq4nl[(vui_hi >> 8) & 0xF]);
     } else {
         uint vui_lo = uint(v_packed.v_data_packed16[a_offset + ib].qs[(iqs & 0xF) / 2 + 0]);
         uint vui_hi = uint(v_packed.v_data_packed16[a_offset + ib].qs[(iqs & 0xF) / 2 + 1]);
@@ -127,11 +227,14 @@ FLOAT_TYPEV4 dequantize4(uint ib, uint iqs, uint a_offset, uint binding_idx) {
         vui_lo >>= shift;
         vui_hi >>= shift;
 
-        return FLOAT_TYPE(v_packed.v_data_packed16[a_offset + ib].d) * (FLOAT_TYPEV4(vui_lo & 0xF, (vui_lo >> 8) & 0xF, vui_hi & 0xF, (vui_hi >> 8) & 0xF) - FLOAT_TYPE(8.0f));
+        return FLOAT_TYPE(v_packed.v_data_packed16[a_offset + ib].d) * FLOAT_TYPEV4(
+            kvalues_iq4nl[vui_lo & 0xF],
+            kvalues_iq4nl[(vui_lo >> 8) & 0xF],
+            kvalues_iq4nl[vui_hi & 0xF],
+            kvalues_iq4nl[(vui_hi >> 8) & 0xF]);
     }
 }
 #endif
-
 #if defined(DATA_A_Q8_0)
 #define BLOCK_BYTE_SIZE 34
 FLOAT_TYPEV4 dequantize4(uint ib, uint iqs, uint a_offset, uint binding_idx) {
