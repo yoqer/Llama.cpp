@@ -300,6 +300,7 @@ void server_models::load_models() {
             /* port         */ 0,
             /* status       */ SERVER_MODEL_STATUS_UNLOADED,
             /* last_used    */ 0,
+            /* memory_mb    */ 0,
             /* args         */ std::vector<std::string>(),
             /* exit_code    */ 0,
             /* stop_timeout */ DEFAULT_STOP_TIMEOUT,
@@ -493,44 +494,111 @@ std::vector<server_model_meta> server_models::get_all_meta() {
     return result;
 }
 
-void server_models::unload_lru() {
-    if (base_params.models_max <= 0) {
+void server_models::unload_lru(uint64_t new_model_memory_mb) {
+    if (base_params.models_max <= 0 && base_params.models_memory_max <= 0) {
         return; // no limit
     }
-    // remove one of the servers if we passed the models_max (least recently used - LRU)
-    std::string lru_model_name = "";
-    int64_t lru_last_used = ggml_time_ms();
-    size_t count_active = 0;
-    {
-        std::unique_lock<std::mutex> lk(mutex);
-        for (const auto & m : mapping) {
-            if (m.second.meta.is_running()) {
-                count_active++;
-                if (m.second.meta.last_used < lru_last_used) {
-                    lru_model_name = m.first;
-                    lru_last_used = m.second.meta.last_used;
+    while (true) {
+        std::string lru_model_name = "";
+        int64_t lru_last_used = ggml_time_ms();
+        size_t count_active = 0;
+        uint64_t total_memory_mb = 0;
+        {
+            std::unique_lock<std::mutex> lk(mutex);
+            for (const auto & m : mapping) {
+                if (m.second.meta.is_running()) {
+                    count_active++;
+                    total_memory_mb += m.second.meta.memory_mb;
+                    if (m.second.meta.last_used < lru_last_used) {
+                        lru_model_name = m.first;
+                        lru_last_used = m.second.meta.last_used;
+                    }
                 }
             }
         }
-    }
-    if (!lru_model_name.empty() && count_active >= (size_t)base_params.models_max) {
-        SRV_INF("models_max limit reached, removing LRU name=%s\n", lru_model_name.c_str());
-        unload(lru_model_name);
-        // wait for unload to complete
-        {
-            std::unique_lock<std::mutex> lk(mutex);
-            cv.wait(lk, [this, &lru_model_name]() {
-                return mapping[lru_model_name].meta.status == SERVER_MODEL_STATUS_UNLOADED;
-            });
+        bool count_exceeded = base_params.models_max > 0 &&
+                              (count_active + 1) >= (size_t)base_params.models_max;
+        uint64_t projected_memory = total_memory_mb + new_model_memory_mb;
+        bool memory_exceeded = base_params.models_memory_max > 0 &&
+                               projected_memory >= (uint64_t)base_params.models_memory_max;
+        if (!lru_model_name.empty() && (count_exceeded || memory_exceeded)) {
+            SRV_INF("limits reached (count=%zu, memory=%lu MB + %lu MB new), removing LRU name=%s\n",
+                    count_active, (unsigned long)total_memory_mb, (unsigned long)new_model_memory_mb, lru_model_name.c_str());
+            unload(lru_model_name);
+            // wait for unload to complete
+            {
+                std::unique_lock<std::mutex> lk(mutex);
+                cv.wait(lk, [this, &lru_model_name]() {
+                    return mapping[lru_model_name].meta.status == SERVER_MODEL_STATUS_UNLOADED;
+                });
+            }
+        } else {
+            break;
         }
     }
+}
+
+static uint64_t get_model_memory_mb(const common_preset& preset) {
+    common_params params;
+    preset.apply_to_params(params);
+
+    if(params.model.path.empty()) {
+        return 0;
+    }
+
+    struct log_ud_t {
+        struct {
+            ggml_log_callback callback;
+            void * user_data;
+        } original;
+        ggml_log_level min_level;
+    } log_ud;
+    llama_log_get(&log_ud.original.callback, &log_ud.original.user_data);
+    log_ud.min_level = GGML_LOG_LEVEL_WARN;
+
+    llama_log_set([](ggml_log_level level, const char * text, void * ud) {
+        log_ud_t * d = (log_ud_t *) ud;
+        const ggml_log_level eff = level >= d->min_level ? level : GGML_LOG_LEVEL_DEBUG;
+        d->original.callback(eff, text, d->original.user_data);
+    }, &log_ud);
+
+    llama_model_params mparams = common_model_params_to_llama(params);
+    mparams.no_alloc = true;
+    mparams.use_mmap = false;
+    mparams.use_mlock = false;
+
+    llama_model * model = llama_model_load_from_file(params.model.path.c_str(), mparams);
+
+    llama_log_set(log_ud.original.callback, log_ud.original.user_data);
+
+    if (!model) {
+        return 0;
+    }
+
+    uint64_t size_bytes = llama_model_size(model);
+    llama_model_free(model);
+
+    return size_bytes / (1024 * 1024);
 }
 
 void server_models::load(const std::string & name) {
     if (!has_model(name)) {
         throw std::runtime_error("model name=" + name + " is not found");
     }
-    unload_lru();
+
+    uint64_t new_model_memory_mb = 0;
+    if (base_params.models_memory_max > 0) {
+        std::lock_guard<std::mutex> lk(mutex);
+        auto & meta = mapping[name].meta;
+        new_model_memory_mb = get_model_memory_mb(meta.preset);
+        meta.memory_mb = new_model_memory_mb;
+        if (new_model_memory_mb > 0) {
+            SRV_INF("model %s memory requirements: %lu MB\n", name.c_str(),
+                    (unsigned long)new_model_memory_mb);
+        }
+    }
+
+    unload_lru(new_model_memory_mb);
 
     std::lock_guard<std::mutex> lk(mutex);
 
@@ -544,14 +612,18 @@ void server_models::load(const std::string & name) {
     // exceeding models_max. Without this, the window between unload_lru()
     // releasing its lock and this lock_guard acquiring allows multiple
     // threads to each observe capacity and all proceed to load.
-    if (base_params.models_max > 0) {
+    if (base_params.models_max > 0 || base_params.models_memory_max > 0) {
         size_t count_active = 0;
+        uint64_t total_memory_mb = 0;
         for (const auto & m : mapping) {
             if (m.second.meta.is_running()) {
                 count_active++;
+                total_memory_mb += m.second.meta.memory_mb;
             }
         }
-        if (count_active >= (size_t)base_params.models_max) {
+        bool count_exceeded = base_params.models_max > 0 && count_active >= (size_t)base_params.models_max;
+        bool memory_exceeded = base_params.models_memory_max > 0 && total_memory_mb >= (uint64_t)base_params.models_memory_max;
+        if (count_exceeded || memory_exceeded) {
             throw std::runtime_error("model limit reached, try again later");
         }
     }
