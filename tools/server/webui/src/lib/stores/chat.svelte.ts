@@ -765,7 +765,6 @@ class ChatStore {
 			if (agenticResult.handled) return;
 		}
 
-		// Non-agentic path: direct streaming into the single assistant message
 		await ChatService.sendMessage(
 			allMessages,
 			{
