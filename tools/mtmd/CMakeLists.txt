@@ -29,6 +29,7 @@ add_library(mtmd
             models/pixtral.cpp
             models/qwen2vl.cpp
             models/qwen3vl.cpp
+            models/qwen3a.cpp
             models/siglip.cpp
             models/whisper-enc.cpp
             models/deepseekocr.cpp
